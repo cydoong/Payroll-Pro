@@ -1,20 +1,30 @@
 """
 ui.login_window
 ==================
-The pre-login screen: a branded split layout (gradient panel + form
-panel) with three flows, exactly mirroring index.php, activate.php
-and forgot_password.php:
+The pre-login screen: a single centered floating glass card over an
+abstract dark gradient backdrop (deliberately fixed dark/brand-toned
+regardless of the active theme — same precedent the old BrandPanel
+already followed), with three flows:
 
-    * Login
+    * Sign In  — now gated by an explicit Admin/Employee picker so the
+      admin portal can never authenticate an employee account (or the
+      reverse), even with fully correct credentials for the other role.
     * Activate Account (passcode -> email/phone -> done)
     * Forgot Password (passcode+contact -> OTP -> new password)
+
+Activate/Forgot are unchanged in behaviour (they were already
+employee-only at the auth-service layer) — only Sign In needed the new
+role gate, since it's the only screen where both roles are plausible.
 """
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from pathlib import Path
+
+from PyQt6.QtCore import QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QBrush, QColor, QConicalGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PyQt6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QStackedWidget,
-    QVBoxLayout, QWidget,
+    QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+    QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from config.settings import get_settings
@@ -22,7 +32,6 @@ from core.session import current_session
 from database.db_manager import get_db
 from ui import theme
 from ui.widgets.common import make_button
-
 
 PASSCODE_PLACEHOLDER = "ABCD-1234"
 
@@ -41,83 +50,291 @@ def _text_field(placeholder: str = "") -> QLineEdit:
     return e
 
 
-class BrandPanel(QFrame):
+# ─────────────────────────────────────────────────────────────────────────
+#  Backdrop: soft colored blobs over a dark base — the "holo glass" look
+# ─────────────────────────────────────────────────────────────────────────
+_PHOTO_PATH = Path(__file__).resolve().parent.parent / "assets" / "photos" / "login_bg.jpg"
+
+
+def _pil_to_qpixmap(pil_img) -> QPixmap:
+    from PIL.ImageQt import ImageQt
+    return QPixmap.fromImage(ImageQt(pil_img.convert("RGBA")))
+
+
+class HoloBackdrop(QWidget):
+    """The full-window backdrop behind the glass card. Two layers,
+    composed once per resize (not per frame — nothing here animates,
+    so there's no reason to redo this work every paint):
+
+      1. A real photo (assets/photos/login_bg.jpg, Pexels-licensed —
+         see CHANGES for the license note), heavily blurred and
+         darkened so it reads as mood/texture rather than a sharp
+         picture — exactly the "some photo, but with caution, not the
+         whole background" balance that was asked for.
+      2. The original soft colored blobs on top of that, so the result
+         still feels like the holo reference images rather than "a
+         login screen with a photo behind it."
+
+    Also caches a further-blurred copy of the *whole composed result*
+    at full window size — this is what GlassCard crops from to fake a
+    real backdrop-blur-behind effect, since Qt has no built-in live
+    blur-behind for arbitrary widgets."""
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumWidth(380)
+        self._composed: QPixmap | None = None
+        self._blurred: QPixmap | None = None
+        self._last_size = (0, 0)
+
+    def resizeEvent(self, event):
+        self._rebuild(self.width(), self.height())
+        super().resizeEvent(event)
+
+    def _rebuild(self, w: int, h: int):
+        if w <= 0 or h <= 0 or (w, h) == self._last_size:
+            return
+        self._last_size = (w, h)
+        try:
+            photo_layer = self._compose_photo_layer(w, h)
+        except Exception:
+            photo_layer = None  # missing Pillow/photo -> falls back to a plain dark base, never crashes
+        self._composed = self._compose_full_backdrop(w, h, photo_layer)
+        self._blurred = self._blur_pixmap(self._composed, radius=28)
+
+    def _compose_full_backdrop(self, w: int, h: int, photo_layer: "QPixmap | None") -> QPixmap:
+        """Photo + color blobs + vignette, baked into one pixmap — used
+        both for the live paintEvent (fast: one drawPixmap instead of
+        redoing gradient math every repaint) and as the source for the
+        glass card's blurred crop, so the card reads as genuinely
+        see-through to the *same* colorful backdrop, not just the
+        plain photo texture behind it."""
+        pixmap = QPixmap(w, h)
+        p = QPainter(pixmap)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillRect(0, 0, w, h, QColor("#0a0912"))
+        if photo_layer is not None:
+            p.drawPixmap(0, 0, photo_layer)
+
+        blobs = [
+            (theme.PINK, 0.18, 0.22, 0.62),
+            (theme.PURPLE, 0.82, 0.28, 0.55),
+            (theme.CYAN, 0.30, 0.86, 0.50),
+            (theme.PURPLE, 0.88, 0.90, 0.45),
+        ]
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+        for hex_color, fx, fy, frel in blobs:
+            cx, cy = w * fx, h * fy
+            radius = h * frel
+            grad = QRadialGradient(cx, cy, radius)
+            c = QColor(hex_color)
+            c_mid = QColor(hex_color)
+            c_mid.setAlpha(55)
+            c_edge = QColor(hex_color)
+            c_edge.setAlpha(0)
+            c.setAlpha(95)
+            grad.setColorAt(0.0, c)
+            grad.setColorAt(0.55, c_mid)
+            grad.setColorAt(1.0, c_edge)
+            p.setBrush(grad)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QRectF(cx - radius, cy - radius, radius * 2, radius * 2))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+        vign = QRadialGradient(w / 2, h / 2, max(w, h) * 0.75)
+        vign.setColorAt(0.0, QColor(0, 0, 0, 0))
+        vign.setColorAt(1.0, QColor(0, 0, 0, 130))
+        p.setBrush(vign)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRect(0, 0, w, h)
+        p.end()
+        return pixmap
+
+    @staticmethod
+    def _compose_photo_layer(w: int, h: int) -> QPixmap:
+        from PIL import Image, ImageEnhance, ImageFilter
+        img = Image.open(_PHOTO_PATH).convert("RGB")
+        # Cover-fit crop to the widget's aspect ratio.
+        src_ratio, dst_ratio = img.width / img.height, w / h
+        if src_ratio > dst_ratio:
+            new_w = int(img.height * dst_ratio)
+            x0 = (img.width - new_w) // 2
+            img = img.crop((x0, 0, x0 + new_w, img.height))
+        else:
+            new_h = int(img.width / dst_ratio)
+            y0 = (img.height - new_h) // 2
+            img = img.crop((0, y0, img.width, y0 + new_h))
+        img = img.resize((w, h), Image.LANCZOS)
+        img = img.filter(ImageFilter.GaussianBlur(18))
+        img = ImageEnhance.Brightness(img).enhance(0.34)   # heavily darkened — texture, not a picture
+        img = ImageEnhance.Color(img).enhance(0.75)        # slightly desaturated so accent colors pop on top
+        return _pil_to_qpixmap(img)
+
+    @staticmethod
+    def _blur_pixmap(pixmap: QPixmap, radius: int) -> QPixmap:
+        from PIL import Image, ImageFilter
+        from PyQt6.QtGui import QImage
+        qimg = pixmap.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+        buf = bytes(qimg.bits().asarray(qimg.sizeInBytes()))
+        pil_img = Image.frombuffer("RGBA", (qimg.width(), qimg.height()), buf, "raw", "RGBA", 0, 1)
+        pil_img = pil_img.filter(ImageFilter.GaussianBlur(radius))
+        return _pil_to_qpixmap(pil_img)
+
+    def blurred_crop(self, rect) -> QPixmap | None:
+        """Used by GlassCard: returns the pre-blurred backdrop cropped
+        to `rect` (in this widget's coordinates), or None if the photo
+        layer isn't available (Pillow missing, file missing, etc.) —
+        callers fall back to a flat tint in that case."""
+        if self._blurred is None:
+            return None
+        return self._blurred.copy(rect)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        if self._composed is not None:
+            p.drawPixmap(0, 0, self._composed)
+        else:
+            p.fillRect(self.rect(), QColor("#0a0912"))
+
+
+class RoleToggle(QWidget):
+    """Two-segment pill: Admin Login / Employee Login. This is the
+    actual gate — not just a label — whichever segment is active is
+    what gets sent to auth as role_filter, and a wrong-portal login is
+    rejected identically to a wrong username, never distinguishable
+    from the outside."""
+    changed = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.role = "admin"
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
         self.setStyleSheet(f"""
-            QFrame {{
-                background: {theme.BRAND_GRADIENT};
-                border-right: 1px solid {theme.BORDER};
+            QWidget#roleWrap {{
+                background: {theme.rgba('#000000', 0.28)};
+                border: 1px solid {theme.rgba('#ffffff', 0.10)};
+                border-radius: 12px;
+            }}
+            QPushButton {{
+                background: transparent; border: none; border-radius: 10px;
+                color: {theme.TEXT_DIM}; font-weight: 700; font-size: 12.5px;
+                padding: 9px 0px;
+            }}
+            QPushButton:checked {{
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 {theme.PINK}, stop:1 {theme.mix(theme.PINK, theme.PURPLE, 0.55)});
+                color: {theme.TEXT_ON_ACCENT};
             }}
         """)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(48, 60, 48, 48)
-        lay.addStretch(1)
+        self.setObjectName("roleWrap")
+        self.setProperty("id", "roleWrap")
+        self.admin_btn = QPushButton("\U0001F6E0\uFE0F  Admin Login")
+        self.employee_btn = QPushButton("\U0001F464  Employee Login")
+        for b in (self.admin_btn, self.employee_btn):
+            b.setCheckable(True)
+            b.setMinimumHeight(38)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            lay.addWidget(b, 1)
+        self.admin_btn.setChecked(True)
+        self.admin_btn.clicked.connect(lambda: self._select("admin"))
+        self.employee_btn.clicked.connect(lambda: self._select("employee"))
 
-        logo = QLabel("\U0001F4BC")
-        logo.setStyleSheet(f"font-size: 46px; background: {theme.rgba(theme.PINK, 0.14)}; border-radius: 20px; "
-                            f"padding: 14px; max-width: 30px;")
-        logo.setFixedSize(78, 78)
-        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(logo)
+    def _select(self, role: str):
+        self.role = role
+        self.admin_btn.setChecked(role == "admin")
+        self.employee_btn.setChecked(role == "employee")
+        self.changed.emit(role)
 
-        lay.addSpacing(24)
-        title = QLabel("PayrollPro")
-        title.setStyleSheet("font-size: 32px; font-weight: 900; color: #ffffff;")
-        lay.addWidget(title)
 
-        sub = QLabel("Payroll & Workforce Management")
-        sub.setStyleSheet(f"font-size: 13px; color: {theme.PINK}; font-weight: 700; "
-                           f"text-transform: uppercase; letter-spacing: 0.08em;")
-        lay.addWidget(sub)
+class GlassCard(QFrame):
+    """The floating panel — a real blurred crop of whatever's behind it
+    (see HoloBackdrop.blurred_crop), a light frosted tint over that, and
+    a slowly rotating pink/purple/cyan gradient ring around the edge.
+    Everything else (logo, role toggle, tab switcher, the three auth
+    pages) lives inside this."""
 
-        lay.addSpacing(28)
-        desc = QLabel("Manage employees, run payroll, and keep every payslip, "
-                       "department, and audit trail in one secure desktop app.")
-        desc.setWordWrap(True)
-        desc.setStyleSheet(f"color: {theme.TEXT_DIM}; font-size: 13px; line-height: 160%;")
-        lay.addWidget(desc)
+    CORNER_RADIUS = 22
 
-        lay.addSpacing(36)
-        for icon, text in [
-            ("\U0001F4B0", "Automated payroll & payslips"),
-            ("\U0001F510", "Secure passcode-based activation"),
-            ("\U0001F4CA", "Real-time reports & analytics"),
-            ("\U0001F5C4\uFE0F", "Works with SQLite or your XAMPP MySQL"),
-        ]:
-            row = QHBoxLayout()
-            ic = QLabel(icon)
-            ic.setStyleSheet("font-size: 16px;")
-            ic.setFixedWidth(28)
-            row.addWidget(ic)
-            t = QLabel(text)
-            t.setStyleSheet(f"color: {theme.TEXT_DIM}; font-size: 12.5px;")
-            row.addWidget(t)
-            row.addStretch()
-            lay.addLayout(row)
-            lay.addSpacing(8)
+    def __init__(self, backdrop: "HoloBackdrop", parent=None):
+        super().__init__(parent)
+        self.backdrop = backdrop
+        self._angle = 0.0
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(60)
+        shadow.setOffset(0, 18)
+        shadow.setColor(QColor(0, 0, 0, 160))
+        self.setGraphicsEffect(shadow)
 
-        lay.addStretch(2)
-        ver = QLabel("PayrollPro Python Edition \u00b7 v7.0")
-        ver.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
-        lay.addWidget(ver)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start(45)  # ~22fps — smooth enough for a slow rotation, light on CPU
+
+    def _tick(self):
+        self._angle = (self._angle + 0.7) % 360
+        self.update()
+
+    def _card_rect_in_backdrop(self) -> "tuple[int, int, int, int]":
+        top_left = self.mapTo(self.backdrop, self.rect().topLeft())
+        return top_left.x(), top_left.y(), self.width(), self.height()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h, r = self.width(), self.height(), self.CORNER_RADIUS
+
+        path = QPainterPath()
+        path.addRoundedRect(0.5, 0.5, w - 1, h - 1, r, r)
+        p.setClipPath(path)
+
+        x, y, cw, ch = self._card_rect_in_backdrop()
+        from PyQt6.QtCore import QRect
+        cropped = self.backdrop.blurred_crop(QRect(x, y, cw, ch)) if cw > 0 and ch > 0 else None
+        if cropped and not cropped.isNull():
+            p.drawPixmap(0, 0, cropped)
+        else:
+            p.fillRect(self.rect(), QColor("#171225"))
+
+        # Frosted tint — translucent enough that the blurred backdrop
+        # underneath clearly still reads through (this was the main
+        # complaint with the previous version: too solid/opaque).
+        p.fillRect(self.rect(), QColor(23, 18, 37, 118))
+
+        p.setClipping(False)
+        pen = QPen(self._border_gradient(w, h), 1.6)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(0.8, 0.8, w - 1.6, h - 1.6), r, r)
+
+    def _border_gradient(self, w: int, h: int) -> QBrush:
+        grad = QConicalGradient(w / 2, h / 2, self._angle)
+        stops = [(0.0, theme.PINK), (0.33, theme.PURPLE), (0.66, theme.CYAN), (1.0, theme.PINK)]
+        for pos, hex_color in stops:
+            c = QColor(hex_color)
+            c.setAlpha(190)
+            grad.setColorAt(pos, c)
+        return QBrush(grad)
 
 
 class LoginPage(QWidget):
-    submit_login = pyqtSignal(str, str)
+    submit_login = pyqtSignal(str, str, str)  # role, username, password
 
     def __init__(self, parent=None):
         super().__init__(parent)
         lay = QVBoxLayout(self)
         lay.setSpacing(6)
 
+        self.role_toggle = RoleToggle()
+        lay.addWidget(self.role_toggle)
+        lay.addSpacing(18)
+
         title = QLabel("Welcome back")
         title.setStyleSheet(f"font-size: 24px; font-weight: 800; color: {theme.TEXT_STRONG};")
         lay.addWidget(title)
-        sub = QLabel("Sign in to your PayrollPro account")
-        sub.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 13px;")
-        lay.addWidget(sub)
+        self.sub = QLabel("Sign in to your PayrollPro admin account")
+        self.sub.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 13px;")
+        lay.addWidget(self.sub)
+        self.role_toggle.changed.connect(self._on_role_changed)
         lay.addSpacing(20)
 
         lay.addWidget(QLabel("Username"))
@@ -142,20 +359,18 @@ class LoginPage(QWidget):
         self.login_btn.setMinimumHeight(42)
         self.login_btn.clicked.connect(self._submit)
         lay.addWidget(self.login_btn)
-
-        lay.addSpacing(18)
-        hint = QLabel("Default admin login: <b>admin</b> / <b>admin123</b> (fresh install)")
-        hint.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
         lay.addStretch()
+
+    def _on_role_changed(self, role: str):
+        self.sub.setText(f"Sign in to your PayrollPro {role} account")
+        self.error_lbl.setVisible(False)
 
     def _submit(self):
         self.error_lbl.setVisible(False)
         if not self.username.text().strip() or not self.password.text():
             self.show_error("Please enter your username and password.")
             return
-        self.submit_login.emit(self.username.text().strip(), self.password.text())
+        self.submit_login.emit(self.role_toggle.role, self.username.text().strip(), self.password.text())
 
     def show_error(self, msg: str):
         self.error_lbl.setText("\u26A0  " + msg)
@@ -504,23 +719,53 @@ class ForgotPasswordPage(QWidget):
 
 
 class LoginWindow(QWidget):
-    """Top-level pre-auth widget: branding panel + tabbed auth forms."""
+    """Top-level pre-auth widget: full-window holo backdrop with a
+    single centered glass card holding the branded header, tab
+    switcher, and the three auth forms."""
     login_success = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        root = QHBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-        root.addWidget(BrandPanel())
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.backdrop = HoloBackdrop()
+        outer.addWidget(self.backdrop)
 
-        right = QFrame()
-        right.setStyleSheet(f"background-color: {theme.BG_DARK};")
-        right_lay = QVBoxLayout(right)
-        right_lay.setContentsMargins(56, 40, 56, 40)
+        center_lay = QVBoxLayout(self.backdrop)
+        center_lay.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        row.addStretch(1)
+
+        self.card = GlassCard(self.backdrop)
+        self.card.setFixedWidth(480)
+        card_lay = QVBoxLayout(self.card)
+        card_lay.setContentsMargins(44, 40, 44, 36)
+        card_lay.setSpacing(0)
+
+        header = QHBoxLayout()
+        logo = QLabel("\U0001F4BC")
+        logo.setFixedSize(52, 52)
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo.setStyleSheet(f"font-size: 26px; background: {theme.rgba(theme.PINK, 0.16)}; "
+                            f"border-radius: 14px; border: 1px solid {theme.rgba(theme.PINK, 0.35)};")
+        header.addWidget(logo)
+        header.addSpacing(12)
+        title_wrap = QVBoxLayout()
+        title_wrap.setSpacing(0)
+        name_lbl = QLabel("PayrollPro")
+        name_lbl.setStyleSheet(f"font-size: 21px; font-weight: 900; color: {theme.TEXT_STRONG};")
+        title_wrap.addWidget(name_lbl)
+        tag_lbl = QLabel("PAYROLL & WORKFORCE MANAGEMENT")
+        tag_lbl.setStyleSheet(f"font-size: 10.5px; color: {theme.PINK}; font-weight: 700; letter-spacing: 0.08em;")
+        title_wrap.addWidget(tag_lbl)
+        header.addLayout(title_wrap)
+        header.addStretch()
+        card_lay.addLayout(header)
+        card_lay.addSpacing(26)
 
         # Tab switcher
         tabs_row = QHBoxLayout()
+        tabs_row.setSpacing(6)
         self.tab_buttons: dict[str, QPushButton] = {}
         for key, label in [("login", "Sign In"), ("activate", "Activate Account"), ("forgot", "Forgot Password")]:
             b = make_button(label, "ghost")
@@ -528,8 +773,8 @@ class LoginWindow(QWidget):
             b.clicked.connect(lambda _, k=key: self._switch_tab(k))
             tabs_row.addWidget(b)
             self.tab_buttons[key] = b
-        right_lay.addLayout(tabs_row)
-        right_lay.addSpacing(24)
+        card_lay.addLayout(tabs_row)
+        card_lay.addSpacing(22)
 
         self.stack = QStackedWidget()
         self.login_page = LoginPage()
@@ -538,9 +783,13 @@ class LoginWindow(QWidget):
         self.stack.addWidget(self.login_page)
         self.stack.addWidget(self.activate_page)
         self.stack.addWidget(self.forgot_page)
-        right_lay.addWidget(self.stack, 1)
+        card_lay.addWidget(self.stack, 1)
 
-        root.addWidget(right, 1)
+        row.addWidget(self.card)
+        row.addStretch(1)
+        center_lay.addStretch(1)
+        center_lay.addLayout(row)
+        center_lay.addStretch(1)
 
         # pyqtSignal wiring
         self.login_page.submit_login.connect(self._handle_login)
@@ -566,11 +815,11 @@ class LoginWindow(QWidget):
             self.forgot_page.reset()
 
     # ------------------------------------------------------------------
-    def _handle_login(self, username: str, password: str):
+    def _handle_login(self, role: str, username: str, password: str):
         import core.auth_service as auth
         db = get_db()
         with db.session() as s:
-            result = auth.login_user(s, username, password)
+            result = auth.login_user(s, username, password, role_filter=role)
             if result.success:
                 user = result.user
                 current_session.login(
@@ -596,11 +845,6 @@ class LoginWindow(QWidget):
                 emp = s.execute(select(Employee).where(Employee.user_id == result.user.user_id)).scalar_one_or_none()
                 full_name = emp.full_name if emp else username
                 uid = result.user.user_id
-                # If HR already put an email/phone on file for this
-                # employee when adding them, pre-fill activation with
-                # those values instead of making the employee retype
-                # contact info HR already has — still editable, just
-                # defaulted, and only pre-filled when actually present.
                 existing_email = emp.email if emp and emp.email else ""
                 existing_phone = emp.phone if emp and emp.phone else ""
                 self.activate_page.on_passcode_valid(uid, full_name, existing_email, existing_phone)

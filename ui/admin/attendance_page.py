@@ -86,6 +86,40 @@ class DailyLogTab(QWidget):
         lay = QVBoxLayout(self)
         lay.setSpacing(14)
 
+        # Same "find someone fast" filter row as the Reports tab — with
+        # headcount now running into the hundreds/thousands, scrolling
+        # an unfiltered roster to find one person isn't practical.
+        find_row = QHBoxLayout()
+        self.search_box = SearchBox("Search by name or code...")
+        self.search_box.setMinimumWidth(200)
+        self.search_box.textChanged.connect(self._on_filter_change)
+        find_row.addWidget(self.search_box, 1)
+
+        self.dept_filter_combo = QComboBox()
+        self.dept_filter_combo.addItem("All Departments", 0)
+        self.dept_filter_combo.currentIndexChanged.connect(self._on_department_filter_change)
+        find_row.addWidget(self.dept_filter_combo)
+
+        self.position_filter_combo = QComboBox()
+        self.position_filter_combo.addItem("All Positions", 0)
+        self.position_filter_combo.currentIndexChanged.connect(self._on_filter_change)
+        find_row.addWidget(self.position_filter_combo)
+
+        self.status_filter_combo = QComboBox()
+        self.status_filter_combo.addItem("All Statuses", "")
+        for st in ("active", "inactive", "terminated", "on_leave"):
+            self.status_filter_combo.addItem(st.replace("_", " ").title(), st)
+        self.status_filter_combo.currentIndexChanged.connect(self._on_filter_change)
+        find_row.addWidget(self.status_filter_combo)
+
+        self.type_filter_combo = QComboBox()
+        self.type_filter_combo.addItem("All Employment Types", "")
+        for t in ("full_time", "part_time", "contractual", "probationary"):
+            self.type_filter_combo.addItem(t.replace("_", " ").title(), t)
+        self.type_filter_combo.currentIndexChanged.connect(self._on_filter_change)
+        find_row.addWidget(self.type_filter_combo)
+        lay.addLayout(find_row)
+
         header_row = QHBoxLayout()
         header_row.addWidget(QLabel("Date:"))
         self.date_edit = QDateEdit(calendarPopup=True)
@@ -111,6 +145,37 @@ class DailyLogTab(QWidget):
         self.table.set_col_width(6)
         lay.addWidget(self.table, 1)
 
+        self._load_filter_options()
+        self.refresh()
+
+    def _load_filter_options(self):
+        db = get_db()
+        with db.session() as s:
+            depts = rs.list_departments(s)
+            positions = rs.list_positions(s)
+        self._all_positions = positions
+        for d in depts:
+            self.dept_filter_combo.addItem(d.department_name, d.department_id)
+        self._reload_position_filter_options()
+
+    def _reload_position_filter_options(self):
+        dept_id = self.dept_filter_combo.currentData() or 0
+        current = self.position_filter_combo.currentData()
+        self.position_filter_combo.blockSignals(True)
+        self.position_filter_combo.clear()
+        self.position_filter_combo.addItem("All Positions", 0)
+        for p in self._all_positions:
+            if not dept_id or p.department_id == dept_id:
+                self.position_filter_combo.addItem(p.position_title, p.position_id)
+        idx = self.position_filter_combo.findData(current)
+        self.position_filter_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.position_filter_combo.blockSignals(False)
+
+    def _on_department_filter_change(self):
+        self._reload_position_filter_options()
+        self._on_filter_change()
+
+    def _on_filter_change(self):
         self.refresh()
 
     # ------------------------------------------------------------------
@@ -140,7 +205,12 @@ class DailyLogTab(QWidget):
     def refresh(self):
         db = get_db()
         with db.session() as s:
-            employees = ats.list_active_employees_for_roster(s)
+            employees = ats.list_active_employees_for_roster(
+                s, search=self.search_box.text(), department_id=self.dept_filter_combo.currentData() or 0,
+                position_id=self.position_filter_combo.currentData() or 0,
+                employment_status=self.status_filter_combo.currentData() or "",
+                employment_type=self.type_filter_combo.currentData() or "",
+            )
             day_map = ats.list_day_all_employees(s, self.selected_date)
             holiday = ats.get_holiday_for_date(s, self.selected_date)
 

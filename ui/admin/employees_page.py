@@ -32,7 +32,7 @@ from ui.widgets.common import (
 )
 from ui.widgets.dialogs import BaseFormDialog
 from ui.widgets.schedule_widget import ScheduleOverrideWidget
-from ui.widgets.table import DataTable, action_bar
+from ui.widgets.table import DataTable, action_bar, overflow_menu_button
 
 GENDER_OPTIONS = ["male", "female", "other"]
 STATUS_OPTIONS = ["active", "inactive", "terminated", "on_leave"]
@@ -361,7 +361,7 @@ class EmployeesPage(QWidget):
         self.table = DataTable([
             "Employee", "Department", "Position", "Salary", "Status", "Account", "Actions"
         ])
-        self.table.set_col_width(6)
+        self.table.set_fixed_col_width(6, 170)
         lay.addWidget(self.table, 1)
 
         pager = QHBoxLayout()
@@ -420,11 +420,14 @@ class EmployeesPage(QWidget):
             self.table.set_widget(r, 4, Badge(row.employment_status))
             account_badge = Badge("Activated", theme.SUCCESS) if row.account_activated else Badge("Pending", theme.WARNING)
             self.table.set_widget(r, 5, account_badge)
+            more_menu = overflow_menu_button([
+                ("\U0001F511  View/Regenerate Passcode", lambda _=None, e=row: self.show_passcode(e)),
+                ("\U0001F513  Reset Password to Default", lambda _=None, e=row: self.reset_password(e)),
+            ])
             actions = action_bar([
                 ("\u270F\uFE0F", "ghost", lambda _, e=row: self.open_edit_dialog(e), "Edit this employee's details"),
                 ("\U0001F194", "ghost", lambda _, e=row: self.view_qr_badge(e), "View/save this employee's attendance QR badge"),
-                ("\U0001F511", "ghost", lambda _, e=row: self.show_passcode(e), "View or regenerate activation passcode"),
-                ("\U0001F513", "ghost", lambda _, e=row: self.reset_password(e), "Reset password to the default"),
+                more_menu,
                 ("\U0001F5D1\uFE0F", "danger", lambda _, e=row: self.archive(e), "Move this employee to Archive"),
             ])
             self.table.set_widget(r, 6, actions)

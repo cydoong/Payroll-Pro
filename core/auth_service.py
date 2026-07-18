@@ -70,11 +70,18 @@ def validate_passcode(session: Session, username: str, passcode: str) -> AuthRes
 #  Login
 # ─────────────────────────────────────────────────────────────────────────
 
-def login_user(session: Session, username: str, password: str) -> AuthResult:
+def login_user(session: Session, username: str, password: str, role_filter: Optional[str] = None) -> AuthResult:
+    """role_filter ('admin' or 'employee'), when given, restricts the
+    lookup itself — not a check bolted on after the fact — so a
+    wrong-portal login (right password, wrong role) fails exactly the
+    same way as a nonexistent username: same generic message, same
+    audit log entry, nothing that would let someone learn their
+    credentials were valid for the *other* login screen."""
     max_failed = get_settings().max_failed_logins
-    user = session.execute(
-        select(User).where(User.username == username, User.is_active == True)  # noqa: E712
-    ).scalar_one_or_none()
+    q = select(User).where(User.username == username, User.is_active == True)  # noqa: E712
+    if role_filter:
+        q = q.where(User.role == role_filter)
+    user = session.execute(q).scalar_one_or_none()
 
     if not user:
         log_action(session, None, "FAILED_LOGIN", "users", None, None, f"unknown_user:{username}", local_ip())

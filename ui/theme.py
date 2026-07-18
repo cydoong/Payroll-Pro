@@ -236,6 +236,53 @@ def set_theme(key) -> None:
     _apply_current()
 
 
+# ── Live theme values ────────────────────────────────────────────────────
+# Every name below is reassigned by _apply_current() (called once at the
+# bottom of this file, and again on every set_theme() call) via
+# `globals()[field] = value` in a loop over ThemeSpec's dataclass fields.
+# That loop is correct and has run before anything else in this module
+# (or any importer) ever reads e.g. `theme.PINK` — but it's also exactly
+# the kind of dynamic assignment static analysis can't trace, since the
+# names being set only exist as strings at runtime, not literal
+# `PINK = ...` statements Pylance can parse. Declaring them explicitly
+# here (with the "classic" theme's values as a sane placeholder) makes
+# them real, visible module attributes — silencing every
+# reportUndefinedVariable below without hiding a real typo: if a future
+# reference misspells one of these, Pylance will still catch it,
+# because the misspelled name won't be one of the ones declared here.
+BG_DARKEST = "#0e0b1a"
+BG_DARK = "#120e21"
+BG_CARD = "#181329"
+BG_CARD_HOVER = "#1e1836"
+BG_ELEVATED = "#221c3d"
+BORDER = "#2c2547"
+BORDER_LIGHT = "#3a3163"
+PINK = "#E040FB"
+PINK_HOVER = "#ea6bfc"
+PINK_PRESSED = "#c930e0"
+PINK_DIM = "#a855c9"
+PURPLE = "#a855f7"
+CYAN = "#22d3ee"
+SUCCESS = "#4ade80"
+WARNING = "#fbbf24"
+DANGER = "#f87171"
+INFO = "#60a5fa"
+TEXT = "#e8e0f7"
+TEXT_DIM = "#a89fc4"
+TEXT_MUTED = "#7c6f9e"
+TEXT_STRONG = "#ffffff"
+TEXT_ON_ACCENT = "#1a0a22"
+SOFT_OVERLAY = "rgba(255,255,255,0.04)"
+SUCCESS_TEXT = "#06280f"
+SUCCESS_HOVER = "#6ee89a"
+SUCCESS_PRESSED = "#35c56a"
+IS_LIGHT = False
+THEME_LABEL = "Classic Neon"
+GRADIENT_PRIMARY = f"qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {PINK}, stop:1 {PURPLE})"
+BRAND_GRADIENT = f"qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0a0912, stop:1 {PINK})"
+STATUS_COLORS: dict = {}
+
+
 def _effective_spec():
     base = THEMES[_current_theme_key]
     if base.key != "special":
@@ -524,9 +571,12 @@ def build_stylesheet() -> str:
     }}
     QPushButton[nav="true"]:hover {{ background-color: {BG_CARD}; color: {TEXT}; }}
     QPushButton[nav="true"][active="true"] {{
-        background-color: {rgba(PINK, 0.14)};
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+            stop:0 {rgba(PINK, 0.22)}, stop:1 {rgba(PURPLE, 0.10)});
         color: {PINK};
-        border: 1px solid {rgba(PINK, 0.35)};
+        border: 1px solid {rgba(PINK, 0.38)};
+        border-left: 3px solid {PINK};
+        padding-left: 12px;
     }}
 
     /* ── Top bar ── */

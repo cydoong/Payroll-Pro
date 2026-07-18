@@ -29,14 +29,19 @@ def _variant_qss() -> dict:
     return {
         "primary": f"""
             QPushButton {{
-                background-color: {theme.PINK};
-                border: 1px solid {theme.PINK};
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 {theme.PINK}, stop:1 {theme.mix(theme.PINK, theme.PURPLE, 0.55)});
+                border: 1px solid {theme.rgba('#ffffff', 0.22)};
+                border-bottom: 1px solid {theme.rgba('#000000', 0.18)};
                 color: {theme.TEXT_ON_ACCENT};
                 font-weight: 700;
                 border-radius: 8px;
                 padding: 8px 16px;
             }}
-            QPushButton:hover {{ background-color: {theme.PINK_HOVER}; border-color: {theme.PINK_HOVER}; }}
+            QPushButton:hover {{
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 {theme.PINK_HOVER}, stop:1 {theme.mix(theme.PINK_HOVER, theme.PURPLE, 0.5)});
+            }}
             QPushButton:pressed {{ background-color: {theme.PINK_PRESSED}; border-color: {theme.PINK_PRESSED}; }}
             QPushButton:disabled {{
                 background-color: {theme.BORDER_LIGHT}; color: {theme.TEXT_MUTED}; border-color: {theme.BORDER_LIGHT};
