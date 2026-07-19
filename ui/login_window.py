@@ -18,10 +18,8 @@ role gate, since it's the only screen where both roles are plausible.
 """
 from __future__ import annotations
 
-from pathlib import Path
-
 from PyQt6.QtCore import QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QConicalGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
+from PyQt6.QtGui import QBrush, QColor, QConicalGradient, QPainter, QPen, QPixmap, QRadialGradient
 from PyQt6.QtWidgets import (
     QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QStackedWidget, QVBoxLayout, QWidget,
@@ -53,37 +51,15 @@ def _text_field(placeholder: str = "") -> QLineEdit:
 # ─────────────────────────────────────────────────────────────────────────
 #  Backdrop: soft colored blobs over a dark base — the "holo glass" look
 # ─────────────────────────────────────────────────────────────────────────
-_PHOTO_PATH = Path(__file__).resolve().parent.parent / "assets" / "photos" / "login_bg.jpg"
-
-
-def _pil_to_qpixmap(pil_img) -> QPixmap:
-    from PIL.ImageQt import ImageQt
-    return QPixmap.fromImage(ImageQt(pil_img.convert("RGBA")))
-
-
 class HoloBackdrop(QWidget):
-    """The full-window backdrop behind the glass card. Two layers,
-    composed once per resize (not per frame — nothing here animates,
-    so there's no reason to redo this work every paint):
-
-      1. A real photo (assets/photos/login_bg.jpg, Pexels-licensed —
-         see CHANGES for the license note), heavily blurred and
-         darkened so it reads as mood/texture rather than a sharp
-         picture — exactly the "some photo, but with caution, not the
-         whole background" balance that was asked for.
-      2. The original soft colored blobs on top of that, so the result
-         still feels like the holo reference images rather than "a
-         login screen with a photo behind it."
-
-    Also caches a further-blurred copy of the *whole composed result*
-    at full window size — this is what GlassCard crops from to fake a
-    real backdrop-blur-behind effect, since Qt has no built-in live
-    blur-behind for arbitrary widgets."""
+    """Full-window backdrop behind the glass card: soft colored blobs
+    over a dark base, cached as one pixmap per resize (nothing here
+    animates, so there's no reason to redo the gradient math every
+    repaint)."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._composed: QPixmap | None = None
-        self._blurred: QPixmap | None = None
         self._last_size = (0, 0)
 
     def resizeEvent(self, event):
@@ -94,26 +70,10 @@ class HoloBackdrop(QWidget):
         if w <= 0 or h <= 0 or (w, h) == self._last_size:
             return
         self._last_size = (w, h)
-        try:
-            photo_layer = self._compose_photo_layer(w, h)
-        except Exception:
-            photo_layer = None  # missing Pillow/photo -> falls back to a plain dark base, never crashes
-        self._composed = self._compose_full_backdrop(w, h, photo_layer)
-        self._blurred = self._blur_pixmap(self._composed, radius=28)
-
-    def _compose_full_backdrop(self, w: int, h: int, photo_layer: "QPixmap | None") -> QPixmap:
-        """Photo + color blobs + vignette, baked into one pixmap — used
-        both for the live paintEvent (fast: one drawPixmap instead of
-        redoing gradient math every repaint) and as the source for the
-        glass card's blurred crop, so the card reads as genuinely
-        see-through to the *same* colorful backdrop, not just the
-        plain photo texture behind it."""
         pixmap = QPixmap(w, h)
         p = QPainter(pixmap)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.fillRect(0, 0, w, h, QColor("#0a0912"))
-        if photo_layer is not None:
-            p.drawPixmap(0, 0, photo_layer)
 
         blobs = [
             (theme.PINK, 0.18, 0.22, 0.62),
@@ -128,10 +88,10 @@ class HoloBackdrop(QWidget):
             grad = QRadialGradient(cx, cy, radius)
             c = QColor(hex_color)
             c_mid = QColor(hex_color)
-            c_mid.setAlpha(55)
+            c_mid.setAlpha(80)
             c_edge = QColor(hex_color)
             c_edge.setAlpha(0)
-            c.setAlpha(95)
+            c.setAlpha(160)
             grad.setColorAt(0.0, c)
             grad.setColorAt(0.55, c_mid)
             grad.setColorAt(1.0, c_edge)
@@ -147,46 +107,7 @@ class HoloBackdrop(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.drawRect(0, 0, w, h)
         p.end()
-        return pixmap
-
-    @staticmethod
-    def _compose_photo_layer(w: int, h: int) -> QPixmap:
-        from PIL import Image, ImageEnhance, ImageFilter
-        img = Image.open(_PHOTO_PATH).convert("RGB")
-        # Cover-fit crop to the widget's aspect ratio.
-        src_ratio, dst_ratio = img.width / img.height, w / h
-        if src_ratio > dst_ratio:
-            new_w = int(img.height * dst_ratio)
-            x0 = (img.width - new_w) // 2
-            img = img.crop((x0, 0, x0 + new_w, img.height))
-        else:
-            new_h = int(img.width / dst_ratio)
-            y0 = (img.height - new_h) // 2
-            img = img.crop((0, y0, img.width, y0 + new_h))
-        img = img.resize((w, h), Image.LANCZOS)
-        img = img.filter(ImageFilter.GaussianBlur(18))
-        img = ImageEnhance.Brightness(img).enhance(0.34)   # heavily darkened — texture, not a picture
-        img = ImageEnhance.Color(img).enhance(0.75)        # slightly desaturated so accent colors pop on top
-        return _pil_to_qpixmap(img)
-
-    @staticmethod
-    def _blur_pixmap(pixmap: QPixmap, radius: int) -> QPixmap:
-        from PIL import Image, ImageFilter
-        from PyQt6.QtGui import QImage
-        qimg = pixmap.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
-        buf = bytes(qimg.bits().asarray(qimg.sizeInBytes()))
-        pil_img = Image.frombuffer("RGBA", (qimg.width(), qimg.height()), buf, "raw", "RGBA", 0, 1)
-        pil_img = pil_img.filter(ImageFilter.GaussianBlur(radius))
-        return _pil_to_qpixmap(pil_img)
-
-    def blurred_crop(self, rect) -> QPixmap | None:
-        """Used by GlassCard: returns the pre-blurred backdrop cropped
-        to `rect` (in this widget's coordinates), or None if the photo
-        layer isn't available (Pillow missing, file missing, etc.) —
-        callers fall back to a flat tint in that case."""
-        if self._blurred is None:
-            return None
-        return self._blurred.copy(rect)
+        self._composed = pixmap
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -248,11 +169,17 @@ class RoleToggle(QWidget):
 
 
 class GlassCard(QFrame):
-    """The floating panel — a real blurred crop of whatever's behind it
-    (see HoloBackdrop.blurred_crop), a light frosted tint over that, and
-    a slowly rotating pink/purple/cyan gradient ring around the edge.
-    Everything else (logo, role toggle, tab switcher, the three auth
-    pages) lives inside this."""
+    """The floating panel — a translucent tinted background (so the
+    colored blobs behind it still show through softly) with a slowly
+    rotating pink/purple/cyan gradient ring around the edge. Everything
+    else (logo, role toggle, tab switcher, the three auth pages) lives
+    inside this.
+
+    Deliberately simple: background+rounding come from a plain QSS
+    rule (reliable, one thing to reason about), and the only custom
+    painting is the animated border stroke on top, which is pen-only —
+    nothing here fills a full rectangle, so there's no rectangular
+    pixmap that could ever peek out past the rounded corners."""
 
     CORNER_RADIUS = 22
 
@@ -260,6 +187,14 @@ class GlassCard(QFrame):
         super().__init__(parent)
         self.backdrop = backdrop
         self._angle = 0.0
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(f"""
+            QFrame {{
+                background: {theme.rgba('#171225', 0.66)};
+                border: none;
+                border-radius: {self.CORNER_RADIUS}px;
+            }}
+        """)
         shadow = QGraphicsDropShadowEffect(self)
         shadow.setBlurRadius(60)
         shadow.setOffset(0, 18)
@@ -274,33 +209,11 @@ class GlassCard(QFrame):
         self._angle = (self._angle + 0.7) % 360
         self.update()
 
-    def _card_rect_in_backdrop(self) -> "tuple[int, int, int, int]":
-        top_left = self.mapTo(self.backdrop, self.rect().topLeft())
-        return top_left.x(), top_left.y(), self.width(), self.height()
-
     def paintEvent(self, event):
+        super().paintEvent(event)  # lets Qt paint the QSS background/rounding first
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h, r = self.width(), self.height(), self.CORNER_RADIUS
-
-        path = QPainterPath()
-        path.addRoundedRect(0.5, 0.5, w - 1, h - 1, r, r)
-        p.setClipPath(path)
-
-        x, y, cw, ch = self._card_rect_in_backdrop()
-        from PyQt6.QtCore import QRect
-        cropped = self.backdrop.blurred_crop(QRect(x, y, cw, ch)) if cw > 0 and ch > 0 else None
-        if cropped and not cropped.isNull():
-            p.drawPixmap(0, 0, cropped)
-        else:
-            p.fillRect(self.rect(), QColor("#171225"))
-
-        # Frosted tint — translucent enough that the blurred backdrop
-        # underneath clearly still reads through (this was the main
-        # complaint with the previous version: too solid/opaque).
-        p.fillRect(self.rect(), QColor(23, 18, 37, 118))
-
-        p.setClipping(False)
         pen = QPen(self._border_gradient(w, h), 1.6)
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
