@@ -69,7 +69,7 @@ class Department(Base):
     # Both are overridable per-employee — see Employee.work_mode and
     # Employee.qr_rotation below.
     work_mode_default: Mapped[str] = mapped_column(String(10), nullable=False, default="onsite")
-    qr_rotation_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    qr_rotation_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.now)
 
     positions = relationship("Position", back_populates="department", cascade="all, delete-orphan")

@@ -308,11 +308,24 @@ def record_scan(session: Session, raw_code: str, admin_id: Optional[int] = None)
     core.qr_service), and hands off to the same auto time-in/time-out
     logic record_self_checkin uses for the WFH portal."""
     from core.qr_service import find_employee_by_code
+    from database.models import Department
+    import core.schedule_service as ss
 
     emp = find_employee_by_code(session, raw_code)
     if not emp:
         return ScanResult("not_found", "Code not recognized \u2014 make sure the badge is valid, "
                                         "or use the manual employee lookup instead.")
+
+    dept = session.get(Department, emp.department_id)
+    mode = ss.resolve_work_mode(emp, dept)
+    if mode == "remote":
+        return ScanResult(
+            "wrong_mode",
+            f"{emp.full_name} is set up as a remote employee \u2014 attendance for this account has to "
+            f"come from their own Employee Portal, not this kiosk.",
+            emp.full_name, emp.employee_code, dept.department_name if dept else "",
+        )
+
     return _auto_record_for_employee(session, emp, admin_id)
 
 
@@ -328,10 +341,23 @@ def record_self_checkin(session: Session, employee_id: int, admin_id: Optional[i
     kind of DailyAttendance row a kiosk scan would, just with an
     optional photo attached as audit evidence (never used for
     automatic face-matching)."""
-    from database.models import Employee
+    from database.models import Employee, Department
+    import core.schedule_service as ss
+
     emp = session.get(Employee, employee_id)
     if not emp:
         return ScanResult("not_found", "Employee record not found.")
+
+    dept = session.get(Department, emp.department_id)
+    mode = ss.resolve_work_mode(emp, dept)
+    if mode == "onsite":
+        return ScanResult(
+            "wrong_mode",
+            "You're set up as an onsite employee \u2014 please record your attendance at the physical "
+            "Attendance Kiosk instead of here.",
+            emp.full_name, emp.employee_code, dept.department_name if dept else "",
+        )
+
     return _auto_record_for_employee(session, emp, admin_id, photo_path=photo_path)
 
 

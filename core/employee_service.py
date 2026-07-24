@@ -388,7 +388,7 @@ class EmployeeRow:
 
 
 def list_employees(session: Session, search: str = "", department_id: int = 0, status: str = "",
-                    employment_type: str = "", work_mode: str = "",
+                    employment_type: str = "", work_mode: str = "", position_id: int = 0,
                     page: int = 1, per_page: int = 12) -> tuple[list[EmployeeRow], int]:
     q = (
         select(Employee, Department.department_name, Position.position_title, Position.base_salary,
@@ -405,6 +405,8 @@ def list_employees(session: Session, search: str = "", department_id: int = 0, s
         ))
     if department_id:
         q = q.where(Employee.department_id == department_id)
+    if position_id:
+        q = q.where(Employee.position_id == position_id)
     if status:
         q = q.where(Employee.employment_status == status)
     if employment_type:

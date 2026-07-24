@@ -348,7 +348,9 @@ class EmployeesPage(QWidget):
         self.page = 1
         self.search_text = ""
         self.dept_filter = 0
+        self.position_filter = 0
         self.status_filter = ""
+        self.employment_type_filter = ""
         self.work_mode_filter = ""
 
         lay = QVBoxLayout(self)
@@ -365,8 +367,13 @@ class EmployeesPage(QWidget):
 
         self.dept_combo = QComboBox()
         self.dept_combo.addItem("All Departments", 0)
-        self.dept_combo.currentIndexChanged.connect(self._on_filter_change)
+        self.dept_combo.currentIndexChanged.connect(self._on_department_filter_change)
         filters.addWidget(self.dept_combo)
+
+        self.position_combo = QComboBox()
+        self.position_combo.addItem("All Positions", 0)
+        self.position_combo.currentIndexChanged.connect(self._on_filter_change)
+        filters.addWidget(self.position_combo)
 
         self.status_combo = QComboBox()
         self.status_combo.addItem("All Statuses", "")
@@ -374,6 +381,14 @@ class EmployeesPage(QWidget):
             self.status_combo.addItem(st.replace("_", " ").title(), st)
         self.status_combo.currentIndexChanged.connect(self._on_filter_change)
         filters.addWidget(self.status_combo)
+
+        self.employment_type_combo = QComboBox()
+        self.employment_type_combo.addItem("All Employment Types", "")
+        for value, label in [("full_time", "Full Time"), ("part_time", "Part Time"),
+                              ("contractual", "Contractual"), ("probationary", "Probationary")]:
+            self.employment_type_combo.addItem(label, value)
+        self.employment_type_combo.currentIndexChanged.connect(self._on_filter_change)
+        filters.addWidget(self.employment_type_combo)
 
         self.work_mode_combo = QComboBox()
         self.work_mode_combo.addItem("All Work Modes", "")
@@ -429,9 +444,11 @@ class EmployeesPage(QWidget):
         with db.session() as s:
             rows, total = es.list_employees(
                 s, self.search_text, self.dept_filter, self.status_filter,
-                work_mode=self.work_mode_filter, page=self.page, per_page=self.PER_PAGE,
+                employment_type=self.employment_type_filter, work_mode=self.work_mode_filter,
+                position_id=self.position_filter, page=self.page, per_page=self.PER_PAGE,
             )
             depts = rs.list_departments(s)
+            self._all_positions = rs.list_positions(s)
 
         current_dept = self.dept_combo.currentData()
         self.dept_combo.blockSignals(True)
@@ -444,6 +461,7 @@ class EmployeesPage(QWidget):
             if idx >= 0:
                 self.dept_combo.setCurrentIndex(idx)
         self.dept_combo.blockSignals(False)
+        self._reload_position_filter_options()
 
         self.table.clear_rows()
         for row in rows:
@@ -477,9 +495,28 @@ class EmployeesPage(QWidget):
         self.page = 1
         self.refresh()
 
+    def _reload_position_filter_options(self):
+        dept_id = self.dept_combo.currentData() or 0
+        current = self.position_combo.currentData()
+        self.position_combo.blockSignals(True)
+        self.position_combo.clear()
+        self.position_combo.addItem("All Positions", 0)
+        for p in getattr(self, "_all_positions", []):
+            if not dept_id or p.department_id == dept_id:
+                self.position_combo.addItem(p.position_title, p.position_id)
+        idx = self.position_combo.findData(current)
+        self.position_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.position_combo.blockSignals(False)
+
+    def _on_department_filter_change(self):
+        self._reload_position_filter_options()
+        self._on_filter_change()
+
     def _on_filter_change(self):
         self.dept_filter = self.dept_combo.currentData() or 0
+        self.position_filter = self.position_combo.currentData() or 0
         self.status_filter = self.status_combo.currentData() or ""
+        self.employment_type_filter = self.employment_type_combo.currentData() or ""
         self.work_mode_filter = self.work_mode_combo.currentData() or ""
         self.page = 1
         self.refresh()
@@ -717,7 +754,9 @@ class EmployeesPage(QWidget):
         skipped_rotating = 0
         with db.session() as s:
             rows, _total = es.list_employees(s, self.search_text, self.dept_filter, self.status_filter,
-                                              work_mode=self.work_mode_filter, page=1, per_page=100000)
+                                              employment_type=self.employment_type_filter,
+                                              work_mode=self.work_mode_filter, position_id=self.position_filter,
+                                              page=1, per_page=100000)
             entries = []
             for row in rows:
                 emp = s.get(Employee, row.employee_id)
