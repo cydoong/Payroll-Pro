@@ -122,6 +122,29 @@ def resolve_employment_type(employee: Employee, position: Optional[Position] = N
     return "full_time"
 
 
+def resolve_work_mode(employee: Employee, department: Optional[Department] = None) -> str:
+    """Where this employee actually works: 'onsite' | 'remote' |
+    'hybrid'. A genuinely different axis from employment_type (that's
+    contract status; this is location) — Employee.work_mode wins if
+    explicitly set, otherwise falls back to the Department's default."""
+    if employee.work_mode:
+        return employee.work_mode
+    if department is not None:
+        return department.work_mode_default
+    return "onsite"
+
+
+def resolve_qr_rotation(employee: Employee, department: Optional[Department] = None) -> bool:
+    """Whether this employee's attendance QR rotates daily instead of
+    staying permanent. Employee.qr_rotation wins if explicitly set
+    (True or False); NULL falls back to the Department's default."""
+    if employee.qr_rotation is not None:
+        return employee.qr_rotation
+    if department is not None:
+        return department.qr_rotation_default
+    return False
+
+
 def count_scheduled_days(session: Session, employee: Employee, start: date, end: date) -> int:
     """Replaces the old blanket Mon-Fri assumption in payroll's standard-
     days calculation with this specific employee's resolved work_days —

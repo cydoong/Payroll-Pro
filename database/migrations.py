@@ -55,6 +55,14 @@ _NEW_COLUMNS = [
     ("allowance_types", "amount", "NUMERIC(12,2)", "DECIMAL(12,2)", "0"),
     ("deduction_types", "calc_type", "VARCHAR(20)", "VARCHAR(20)", "'fixed'"),
     ("deduction_types", "amount", "NUMERIC(12,2)", "DECIMAL(12,2)", "0"),
+    # --- Work mode (onsite/remote/hybrid) and daily-rotating QR opt-in ---
+    ("departments", "work_mode_default", "VARCHAR(10)", "VARCHAR(10)", "'onsite'"),
+    ("departments", "qr_rotation_default", "BOOLEAN", "TINYINT(1)", "0"),
+    ("employees", "work_mode", "VARCHAR(10)", "VARCHAR(10)", "NULL"),
+    ("employees", "qr_rotation", "BOOLEAN", "TINYINT(1)", "NULL"),
+    # --- Self-service remote check-in snapshots (audit evidence only) ---
+    ("daily_attendance", "time_in_photo", "VARCHAR(255)", "VARCHAR(255)", "NULL"),
+    ("daily_attendance", "time_out_photo", "VARCHAR(255)", "VARCHAR(255)", "NULL"),
 ]
 
 

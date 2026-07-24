@@ -53,7 +53,7 @@ def _parse_hhmm(s: str) -> dtime:
 
 def list_active_employees_for_roster(
     session: Session, search: str = "", department_id: int = 0, position_id: int = 0,
-    employment_status: str = "", employment_type: str = "",
+    employment_status: str = "", employment_type: str = "", work_mode: str = "",
 ) -> list[dict]:
     """Lightweight employee list for the daily attendance roster and
     the Reports tab's employee picker. With no arguments, behaves
@@ -70,13 +70,14 @@ def list_active_employees_for_roster(
 
     q = (
         select(Employee, Department.department_name, Position.position_title,
-               Position.employment_type, Employee.employment_type_override)
+               Position.employment_type, Employee.employment_type_override,
+               Department.work_mode_default, Employee.work_mode)
         .join(Department, Employee.department_id == Department.department_id)
         .join(Position, Employee.position_id == Position.position_id)
     )
     if employment_status:
         q = q.where(Employee.employment_status == employment_status)
-    elif not any([search, department_id, position_id, employment_type]):
+    elif not any([search, department_id, position_id, employment_type, work_mode]):
         q = q.where(Employee.employment_status == "active")  # old default, unchanged
     if department_id:
         q = q.where(Employee.department_id == department_id)
@@ -87,6 +88,11 @@ def list_active_employees_for_roster(
             (Employee.employment_type_override == employment_type)
             | (Employee.employment_type_override.is_(None) & (Position.employment_type == employment_type))
         )
+    if work_mode:
+        q = q.where(
+            (Employee.work_mode == work_mode)
+            | (Employee.work_mode.is_(None) & (Department.work_mode_default == work_mode))
+        )
     if search:
         like = f"%{search.strip()}%"
         q = q.where(
@@ -96,12 +102,13 @@ def list_active_employees_for_roster(
     q = q.order_by(Employee.first_name, Employee.last_name)
 
     rows = []
-    for e, dept_name, pos_title, pos_emp_type, emp_type_override in session.execute(q).all():
+    for e, dept_name, pos_title, pos_emp_type, emp_type_override, dept_work_mode, emp_work_mode in session.execute(q).all():
         rows.append({
             "employee_id": e.employee_id, "full_name": e.full_name, "employee_code": e.employee_code,
             "department_name": dept_name, "position_title": pos_title, "position_id": e.position_id,
             "department_id": e.department_id, "employment_status": e.employment_status,
             "employment_type": emp_type_override or pos_emp_type,
+            "work_mode": emp_work_mode or dept_work_mode,
         })
     return rows
 
@@ -178,7 +185,8 @@ def _recompute_hours(row: DailyAttendance, cfg) -> None:
 
 
 def record_time_in(session: Session, employee_id: int, work_date: date,
-                    admin_id: Optional[int], backdated: bool = False) -> ServiceResult:
+                    admin_id: Optional[int], backdated: bool = False,
+                    photo_path: Optional[str] = None) -> ServiceResult:
     row = _get_or_create(session, employee_id, work_date)
     if row.is_time_in_locked:
         return ServiceResult(False, "Time In has already been recorded for this day. Use the edit (\u270e) button to change it.")
@@ -193,6 +201,8 @@ def record_time_in(session: Session, employee_id: int, work_date: date,
     row.late_minutes = _late_minutes(work_date, now, cfg)
     row.backdated_flag = row.backdated_flag or backdated
     row.recorded_by = admin_id
+    if photo_path:
+        row.time_in_photo = photo_path
     _recompute_hours(row, cfg)
     session.flush()
 
@@ -202,7 +212,7 @@ def record_time_in(session: Session, employee_id: int, work_date: date,
 
 
 def record_time_out(session: Session, employee_id: int, work_date: date,
-                     admin_id: Optional[int]) -> ServiceResult:
+                     admin_id: Optional[int], photo_path: Optional[str] = None) -> ServiceResult:
     row = get_day(session, employee_id, work_date)
     if row is None or not row.is_time_in_locked:
         return ServiceResult(False, "Time In hasn't been recorded yet for this day.")
@@ -219,6 +229,8 @@ def record_time_out(session: Session, employee_id: int, work_date: date,
     row.time_out = now
     row.is_time_out_locked = True
     row.undertime_minutes = _undertime_minutes(work_date, now, cfg)
+    if photo_path:
+        row.time_out_photo = photo_path
     _recompute_hours(row, cfg)
     session.flush()
 
@@ -292,19 +304,47 @@ def record_scan(session: Session, raw_code: str, admin_id: Optional[int] = None)
     """The one function the Attendance Kiosk calls. Takes whatever the
     kiosk received — a decoded QR payload from the camera, or a value
     typed/scanned into the manual input box — looks up the employee by
-    their opaque qr_token, and auto-decides whether this is a Time In
-    or a Time Out for *today* based on their existing record, so nobody
-    has to tap through a per-employee admin screen just to clock in.
-    This is what lets attendance scale to hundreds of people: everyone
-    just presents their own badge once on the way in and once on the
-    way out."""
+    their qr_token (permanent or today's rotating code, see
+    core.qr_service), and hands off to the same auto time-in/time-out
+    logic record_self_checkin uses for the WFH portal."""
     from core.qr_service import find_employee_by_code
-    from database.models import Department
 
     emp = find_employee_by_code(session, raw_code)
     if not emp:
         return ScanResult("not_found", "Code not recognized \u2014 make sure the badge is valid, "
                                         "or use the manual employee lookup instead.")
+    return _auto_record_for_employee(session, emp, admin_id)
+
+
+def record_self_checkin(session: Session, employee_id: int, admin_id: Optional[int] = None,
+                         photo_path: Optional[str] = None) -> ScanResult:
+    """The WFH/remote counterpart to record_scan — called from the
+    employee's own portal when they click Check In / Check Out
+    themselves, rather than from a kiosk scan. Identity comes from
+    their already-authenticated session (the caller), not a badge
+    lookup, so there's no code to find first. Shares the exact same
+    auto time-in-vs-time-out decision as the kiosk, via
+    _auto_record_for_employee — a remote check-in produces the same
+    kind of DailyAttendance row a kiosk scan would, just with an
+    optional photo attached as audit evidence (never used for
+    automatic face-matching)."""
+    from database.models import Employee
+    emp = session.get(Employee, employee_id)
+    if not emp:
+        return ScanResult("not_found", "Employee record not found.")
+    return _auto_record_for_employee(session, emp, admin_id, photo_path=photo_path)
+
+
+def _auto_record_for_employee(session: Session, emp: "Employee", admin_id: Optional[int] = None,
+                               photo_path: Optional[str] = None) -> ScanResult:
+    """Shared core for record_scan (kiosk) and record_self_checkin
+    (WFH portal): auto-decides Time In vs Time Out for *today* based on
+    this employee's existing record, so nobody has to tap through a
+    per-employee admin screen just to clock in. This is what lets
+    attendance scale to hundreds of people regardless of which front
+    door (badge scan or portal button) they came in through."""
+    from database.models import Department
+
     if emp.employment_status != "active":
         return ScanResult("not_found", f"{emp.full_name}'s employment status is "
                                         f"'{emp.employment_status}' \u2014 attendance isn't tracked.")
@@ -314,7 +354,7 @@ def record_scan(session: Session, raw_code: str, admin_id: Optional[int] = None)
     row = get_day(session, emp.employee_id, today)
 
     if row is None or not row.is_time_in_locked:
-        result = record_time_in(session, emp.employee_id, today, admin_id)
+        result = record_time_in(session, emp.employee_id, today, admin_id, photo_path=photo_path)
         if not result.success:
             return ScanResult("not_found", result.error or "Could not record Time In.")
         return ScanResult("time_in", f"Time In recorded for {emp.full_name}", emp.full_name,
@@ -322,7 +362,7 @@ def record_scan(session: Session, raw_code: str, admin_id: Optional[int] = None)
                            result.data["time_in"], result.data["status"])
 
     if not row.is_time_out_locked:
-        result = record_time_out(session, emp.employee_id, today, admin_id)
+        result = record_time_out(session, emp.employee_id, today, admin_id, photo_path=photo_path)
         if not result.success:
             return ScanResult("already_done", result.error or "Could not record Time Out.",
                                emp.full_name, emp.employee_code, dept.department_name if dept else "")

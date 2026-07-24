@@ -115,6 +115,13 @@ class EmployeeFormData:
     shift_start: str = ""
     shift_end: str = ""
     work_days: str = ""
+    # NULL/blank = inherit the Department's default (see
+    # core.schedule_service.resolve_work_mode /
+    # resolve_qr_rotation). "" here means blank/inherit for work_mode;
+    # for qr_rotation, None specifically means inherit while True/False
+    # are explicit overrides — see to_form_data()'s tri-state combo.
+    work_mode: str = ""
+    qr_rotation: "bool | None" = None
 
 
 def _validate_payment_method(form: "EmployeeFormData") -> Optional[ServiceResult]:
@@ -180,6 +187,7 @@ def add_employee(session: Session, form: EmployeeFormData, admin_id: Optional[in
             payment_method=form.payment_method or "bank_transfer",
             gcash_number=clean_phone(form.gcash_number) or None, maya_number=clean_phone(form.maya_number) or None,
             employment_type_override=form.employment_type_override or None,
+            work_mode=form.work_mode or None, qr_rotation=form.qr_rotation,
             shift_start=form.shift_start or None, shift_end=form.shift_end or None,
             work_days=form.work_days or None,
         )
@@ -254,6 +262,8 @@ def edit_employee(session: Session, employee_id: int, form: EmployeeFormData, ad
     emp.gcash_number = clean_phone(form.gcash_number) or None
     emp.maya_number = clean_phone(form.maya_number) or None
     emp.employment_type_override = form.employment_type_override or None
+    emp.work_mode = form.work_mode or None
+    emp.qr_rotation = form.qr_rotation
     emp.shift_start = form.shift_start or None
     emp.shift_end = form.shift_end or None
     emp.work_days = form.work_days or None
@@ -373,13 +383,16 @@ class EmployeeRow:
     account_activated: bool
     hire_date: Optional[date]
     qr_token: Optional[str]
+    work_mode: str                               # resolved/effective value
+    work_mode_override: Optional[str]            # raw override, for the edit dialog
 
 
 def list_employees(session: Session, search: str = "", department_id: int = 0, status: str = "",
+                    employment_type: str = "", work_mode: str = "",
                     page: int = 1, per_page: int = 12) -> tuple[list[EmployeeRow], int]:
     q = (
         select(Employee, Department.department_name, Position.position_title, Position.base_salary,
-               Position.employment_type, User)
+               Position.employment_type, User, Department.work_mode_default)
         .join(Department, Employee.department_id == Department.department_id)
         .join(Position, Employee.position_id == Position.position_id)
         .outerjoin(User, Employee.user_id == User.user_id)
@@ -394,13 +407,23 @@ def list_employees(session: Session, search: str = "", department_id: int = 0, s
         q = q.where(Employee.department_id == department_id)
     if status:
         q = q.where(Employee.employment_status == status)
+    if employment_type:
+        q = q.where(
+            (Employee.employment_type_override == employment_type)
+            | (Employee.employment_type_override.is_(None) & (Position.employment_type == employment_type))
+        )
+    if work_mode:
+        q = q.where(
+            (Employee.work_mode == work_mode)
+            | (Employee.work_mode.is_(None) & (Department.work_mode_default == work_mode))
+        )
 
     count_q = select(func.count()).select_from(q.order_by(None).subquery())
     total = session.execute(count_q).scalar_one()
 
     q = q.order_by(Employee.employee_id.desc()).offset((page - 1) * per_page).limit(per_page)
     rows = []
-    for emp, dept_name, pos_title, salary, pos_emp_type, user in session.execute(q).all():
+    for emp, dept_name, pos_title, salary, pos_emp_type, user, dept_work_mode in session.execute(q).all():
         rows.append(EmployeeRow(
             employee_id=emp.employee_id, employee_code=emp.employee_code, full_name=emp.full_name,
             first_name=emp.first_name, last_name=emp.last_name, email=emp.email, phone=emp.phone,
@@ -416,6 +439,7 @@ def list_employees(session: Session, search: str = "", department_id: int = 0, s
             passcode=user.passcode if user else None,
             account_activated=user.account_activated if user else False,
             hire_date=emp.hire_date, qr_token=emp.qr_token,
+            work_mode=emp.work_mode or dept_work_mode, work_mode_override=emp.work_mode,
         ))
     return rows, total
 

@@ -152,6 +152,18 @@ class EmployeeFormDialog(BaseFormDialog):
         self.schedule = ScheduleOverrideWidget(inherited_hint="this employee's Position schedule")
         self.add_full_row(self.schedule)
 
+        self.work_mode_override = QComboBox()
+        self.work_mode_override.addItem("(Use Department Default)", "")
+        for value, label in [("onsite", "Onsite"), ("remote", "Remote"), ("hybrid", "Hybrid")]:
+            self.work_mode_override.addItem(label, value)
+        self.add_row("Work Mode", self.work_mode_override)
+
+        self.qr_rotation_override = QComboBox()
+        self.qr_rotation_override.addItem("(Use Department Default)", None)
+        self.qr_rotation_override.addItem("Yes \u2014 QR changes daily", True)
+        self.qr_rotation_override.addItem("No \u2014 permanent QR", False)
+        self.add_row("Daily-Rotating QR", self.qr_rotation_override)
+
         if not editing:
             username_row = QWidget()
             ur_lay = QHBoxLayout(username_row)
@@ -247,6 +259,12 @@ class EmployeeFormDialog(BaseFormDialog):
         self.maya_number.setText(emp.maya_number or "")
         self._update_payment_fields()
         self.schedule.set_values(emp.shift_start, emp.shift_end, emp.work_days)
+        wm_idx = self.work_mode_override.findData(emp.work_mode or "")
+        if wm_idx >= 0:
+            self.work_mode_override.setCurrentIndex(wm_idx)
+        qr_idx = self.qr_rotation_override.findData(emp.qr_rotation)
+        if qr_idx >= 0:
+            self.qr_rotation_override.setCurrentIndex(qr_idx)
 
     def to_form_data(self) -> es.EmployeeFormData:
         shift_start, shift_end, work_days = self.schedule.get_values()
@@ -265,6 +283,8 @@ class EmployeeFormDialog(BaseFormDialog):
             username=self.username.text().strip().lower(),
             employment_type_override=self.emp_type_override.currentData() or "",
             shift_start=shift_start or "", shift_end=shift_end or "", work_days=work_days or "",
+            work_mode=self.work_mode_override.currentData() or "",
+            qr_rotation=self.qr_rotation_override.currentData(),
         )
 
 
@@ -272,7 +292,8 @@ class QrBadgeDialog(QDialog):
     """Quick single-employee view of their attendance QR — save the PNG
     or just eyeball it. For printing a whole batch at once, use
     'Print QR Badges' on the Employees toolbar instead."""
-    def __init__(self, parent, full_name: str, employee_code: str, position_title: str, qr_bytes: bytes):
+    def __init__(self, parent, full_name: str, employee_code: str, position_title: str, qr_bytes: bytes,
+                 rotates_daily: bool = False):
         super().__init__(parent)
         self.setWindowTitle(f"Attendance QR \u2014 {full_name}")
         self.resize(360, 460)
@@ -286,6 +307,11 @@ class QrBadgeDialog(QDialog):
         sub = QLabel(f"{employee_code} \u00b7 {position_title}")
         sub.setStyleSheet(f"color:{theme.TEXT_MUTED};")
         lay.addWidget(sub)
+        if rotates_daily:
+            from datetime import date as _date
+            rot_lbl = QLabel(f"\U0001F504 Changes daily \u2014 valid only for {_date.today().strftime('%B %d')}")
+            rot_lbl.setStyleSheet(f"color:{theme.WARNING}; font-weight:700; font-size:11.5px;")
+            lay.addWidget(rot_lbl)
 
         img_label = QLabel()
         pix = QPixmap()
@@ -323,6 +349,7 @@ class EmployeesPage(QWidget):
         self.search_text = ""
         self.dept_filter = 0
         self.status_filter = ""
+        self.work_mode_filter = ""
 
         lay = QVBoxLayout(self)
         lay.setSpacing(16)
@@ -347,6 +374,13 @@ class EmployeesPage(QWidget):
             self.status_combo.addItem(st.replace("_", " ").title(), st)
         self.status_combo.currentIndexChanged.connect(self._on_filter_change)
         filters.addWidget(self.status_combo)
+
+        self.work_mode_combo = QComboBox()
+        self.work_mode_combo.addItem("All Work Modes", "")
+        for value, label in [("onsite", "Onsite"), ("remote", "Remote"), ("hybrid", "Hybrid")]:
+            self.work_mode_combo.addItem(label, value)
+        self.work_mode_combo.currentIndexChanged.connect(self._on_filter_change)
+        filters.addWidget(self.work_mode_combo)
         filters.addStretch()
         badges_btn = make_button("\U0001F4C7 Print QR Badges", "ghost")
         badges_btn.setToolTip("Generate a printable QR badge sheet for everyone matching the current filters")
@@ -394,7 +428,8 @@ class EmployeesPage(QWidget):
         db = get_db()
         with db.session() as s:
             rows, total = es.list_employees(
-                s, self.search_text, self.dept_filter, self.status_filter, self.page, self.PER_PAGE
+                s, self.search_text, self.dept_filter, self.status_filter,
+                work_mode=self.work_mode_filter, page=self.page, per_page=self.PER_PAGE,
             )
             depts = rs.list_departments(s)
 
@@ -445,6 +480,7 @@ class EmployeesPage(QWidget):
     def _on_filter_change(self):
         self.dept_filter = self.dept_combo.currentData() or 0
         self.status_filter = self.status_combo.currentData() or ""
+        self.work_mode_filter = self.work_mode_combo.currentData() or ""
         self.page = 1
         self.refresh()
 
@@ -640,7 +676,8 @@ class EmployeesPage(QWidget):
     #  Attendance QR badges
     # ------------------------------------------------------------------
     def view_qr_badge(self, row):
-        from core.qr_service import ensure_qr_token, generate_qr_png_bytes, qr_available
+        from core.qr_service import daily_code, ensure_qr_token, generate_qr_png_bytes, qr_available
+        import core.schedule_service as ss
         if not qr_available():
             show_err(self, "Missing Dependency",
                       "The 'qrcode' package isn't installed in this environment. "
@@ -649,18 +686,25 @@ class EmployeesPage(QWidget):
             return
         db = get_db()
         with db.session() as s:
-            from database.models import Employee
+            from database.models import Department, Employee
             emp = s.get(Employee, row.employee_id)
-            token = ensure_qr_token(s, emp)
-        qr_bytes = generate_qr_png_bytes(token)
-        dlg = QrBadgeDialog(self, row.full_name, row.employee_code, row.position_title, qr_bytes)
+            dept = s.get(Department, emp.department_id)
+            rotates = ss.resolve_qr_rotation(emp, dept)
+            if rotates:
+                code = daily_code(emp)
+            else:
+                code = ensure_qr_token(s, emp)
+        qr_bytes = generate_qr_png_bytes(code)
+        dlg = QrBadgeDialog(self, row.full_name, row.employee_code, row.position_title, qr_bytes,
+                             rotates_daily=rotates)
         dlg.exec()
 
     def print_qr_badges(self):
         from core.qr_service import ensure_qr_token, qr_available
         from core.qr_badge_pdf import BadgeEntry, generate_badge_sheet_pdf
         from config.settings import get_settings
-        from database.models import Employee
+        from database.models import Department, Employee
+        import core.schedule_service as ss
 
         if not qr_available():
             show_err(self, "Missing Dependency",
@@ -670,24 +714,40 @@ class EmployeesPage(QWidget):
             return
 
         db = get_db()
+        skipped_rotating = 0
         with db.session() as s:
-            rows, _total = es.list_employees(s, self.search_text, self.dept_filter, self.status_filter, 1, 100000)
+            rows, _total = es.list_employees(s, self.search_text, self.dept_filter, self.status_filter,
+                                              work_mode=self.work_mode_filter, page=1, per_page=100000)
             entries = []
             for row in rows:
                 emp = s.get(Employee, row.employee_id)
+                dept = s.get(Department, emp.department_id)
+                if ss.resolve_qr_rotation(emp, dept):
+                    # A printed badge only makes sense for a permanent code —
+                    # this person's changes daily, so they get theirs from
+                    # their own portal each morning instead of a printout.
+                    skipped_rotating += 1
+                    continue
                 token = ensure_qr_token(s, emp)
                 entries.append(BadgeEntry(row.full_name, row.employee_code, row.position_title,
                                            row.department_name, token))
 
         if not entries:
-            show_err(self, "Nothing to Print", "No employees match the current filters.")
+            msg = "No employees match the current filters."
+            if skipped_rotating:
+                msg = (f"All {skipped_rotating} matching employee(s) use a daily-rotating QR, so there's "
+                       f"nothing printable \u2014 they get today's code from their own portal instead.")
+            show_err(self, "Nothing to Print", msg)
             return
 
         path, _ = QFileDialog.getSaveFileName(self, "Save Badge Sheet", "QR_Badges.pdf", "PDF Files (*.pdf)")
         if not path:
             return
         generate_badge_sheet_pdf(entries, path, get_settings().mail.company_name)
-        show_info(self, "Badges Ready", f"{len(entries)} badge(s) saved to:\n{path}")
+        summary = f"{len(entries)} badge(s) saved to:\n{path}"
+        if skipped_rotating:
+            summary += f"\n\n({skipped_rotating} skipped \u2014 daily-rotating QR, no printed badge needed)"
+        show_info(self, "Badges Ready", summary)
 
 
 class PasscodesPanelDialog(QDialog):

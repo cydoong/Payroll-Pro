@@ -14,6 +14,7 @@ database row, and stable for as long as the employee's badge is valid.
 """
 from __future__ import annotations
 
+from datetime import date
 import io
 import secrets
 import string
@@ -72,13 +73,72 @@ def find_employee_by_code(session: Session, raw_code: str) -> Optional[Employee]
     decoded QR payload, or a code typed/scanned into the manual input
     box. Accepts the code with or without the TOKEN_PREFIX and is
     forgiving about surrounding whitespace, since keyboard-wedge
-    scanners occasionally add a trailing newline/tab."""
+    scanners occasionally add a trailing newline/tab.
+
+    Tries a direct permanent-token match first (the common case), then
+    falls back to the daily-rotating format (DAILY_PREFIX-<employee_id>-
+    <signature>) for employees who have that opted in — see
+    daily_code() below for how the signature is derived."""
     code = (raw_code or "").strip().upper()
     if not code:
         return None
-    if not code.startswith(TOKEN_PREFIX):
-        code = TOKEN_PREFIX + code
-    return session.execute(select(Employee).where(Employee.qr_token == code)).scalar_one_or_none()
+
+    if code.startswith(DAILY_PREFIX):
+        return _find_by_daily_code(session, code)
+
+    lookup = code if code.startswith(TOKEN_PREFIX) else TOKEN_PREFIX + code
+    return session.execute(select(Employee).where(Employee.qr_token == lookup)).scalar_one_or_none()
+
+
+# ─────────────────────────────────────────────────────────────────────────
+#  Daily-rotating codes — opt-in per employee/department
+# ─────────────────────────────────────────────────────────────────────────
+# Same idea as a TOTP app (Google Authenticator etc.), just at one-day
+# granularity instead of 30 seconds: nothing is pre-generated or stored
+# per day, and there's no nightly job to run or clean up. Each
+# employee's permanent qr_token doubles as a private signing secret —
+# for rotation-opted-in employees it's simply never displayed directly
+# anymore, only used to derive that day's code on demand, both when
+# showing it to the employee and when validating a scan.
+DAILY_PREFIX = "PPRO-D-"
+
+
+def _daily_signature(secret: str, for_date: "date") -> str:
+    import hashlib
+    import hmac as hmac_mod
+    digest = hmac_mod.new(secret.encode(), for_date.isoformat().encode(), hashlib.sha256).hexdigest()
+    return digest[:10].upper()
+
+
+def daily_code(employee: Employee, for_date: Optional["date"] = None) -> str:
+    """Today's rotating code for this employee — recomputed fresh every
+    call, nothing stored. Embeds the employee_id in plain sight (that's
+    not the secret; knowing it doesn't help forge a code) so a scan can
+    be routed to the right employee in one lookup instead of checking
+    every rotation-enabled employee's signature one by one."""
+    from datetime import date as _date
+    for_date = for_date or _date.today()
+    sig = _daily_signature(employee.qr_token or "", for_date)
+    return f"{DAILY_PREFIX}{employee.employee_id}-{sig}"
+
+
+def _find_by_daily_code(session: Session, code: str) -> Optional[Employee]:
+    from datetime import date as _date
+    body = code[len(DAILY_PREFIX):]
+    if "-" not in body:
+        return None
+    emp_id_str, sig = body.split("-", 1)
+    if not emp_id_str.isdigit():
+        return None
+    employee = session.get(Employee, int(emp_id_str))
+    if not employee or not employee.qr_token:
+        return None
+    # Only accept *today's* signature — this is what makes yesterday's
+    # screenshot of the same code worthless the moment the date rolls
+    # over, with zero cleanup/expiry job needed.
+    if sig == _daily_signature(employee.qr_token, _date.today()):
+        return employee
+    return None
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -111,3 +171,52 @@ def qr_available() -> bool:
         return True
     except Exception:
         return False
+
+
+def camera_available() -> bool:
+    """Whether OpenCV is importable — used to gate the optional webcam
+    snapshot on self-service remote check-ins the same way the Kiosk
+    gates its camera panel: check first, degrade quietly if not."""
+    try:
+        import cv2  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def capture_snapshot(save_dir: str, employee_code: str, tag: str) -> Optional[str]:
+    """Grabs exactly one frame from the default webcam and saves it as
+    a JPEG, returning the saved path (or None if no camera is
+    available/openable — callers should treat that as 'proceed without
+    a photo', never as a reason to block the check-in itself). This is
+    deliberately a single still capture, not the Kiosk's continuous
+    scanning loop — self-check-in only ever needs one frame, at the
+    moment of the click.
+
+    `tag` is typically 'in' or 'out'; the saved filename is
+    <employee_code>_<tag>_<timestamp>.jpg so nothing ever overwrites a
+    previous day's evidence."""
+    if not camera_available():
+        return None
+    try:
+        import cv2
+        import os
+        from datetime import datetime as _dt
+
+        cap = cv2.VideoCapture(0)
+        if not cap.isOpened():
+            cap.release()
+            return None
+        ok, frame = cap.read()
+        cap.release()
+        if not ok:
+            return None
+
+        os.makedirs(save_dir, exist_ok=True)
+        stamp = _dt.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"{employee_code}_{tag}_{stamp}.jpg"
+        path = os.path.join(save_dir, filename)
+        cv2.imwrite(path, frame)
+        return path
+    except Exception:
+        return None  # best-effort only — a failed snapshot never blocks the actual check-in

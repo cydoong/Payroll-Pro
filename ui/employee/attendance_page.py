@@ -11,9 +11,12 @@ from __future__ import annotations
 import calendar
 from datetime import date
 
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QSpinBox, QVBoxLayout, QWidget
 
 import core.attendance_service as ats
+import core.schedule_service as ss
 from core.session import current_session
 from core.utils import format_time
 from database.db_manager import get_db
@@ -25,12 +28,134 @@ MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July",
                "August", "September", "October", "November", "December"]
 
 
+class SelfCheckInSection(QWidget):
+    """Shown above the read-only log for remote/hybrid employees only —
+    onsite employees keep using the physical Attendance Kiosk, so this
+    section simply doesn't render for them at all (checked once on
+    load via core.schedule_service.resolve_work_mode)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 12)
+        lay.setSpacing(10)
+
+        self.status_label = QLabel("")
+        self.status_label.setWordWrap(True)
+        lay.addWidget(self.status_label)
+
+        btn_row = QHBoxLayout()
+        self.checkin_btn = make_button("\u2705 Check In", "primary")
+        self.checkin_btn.clicked.connect(lambda: self._do_checkin())
+        btn_row.addWidget(self.checkin_btn)
+        self.checkout_btn = make_button("\U0001F51A Check Out", "ghost")
+        self.checkout_btn.clicked.connect(lambda: self._do_checkin())
+        btn_row.addWidget(self.checkout_btn)
+        btn_row.addStretch()
+        lay.addLayout(btn_row)
+
+        hint = QLabel("One button either way \u2014 the system knows whether you're checking in or out "
+                       "based on today's record. A quick webcam snapshot is saved alongside each one, "
+                       "purely so it can be reviewed later if anything ever looks off; it's never used "
+                       "for automatic face-matching.")
+        hint.setWordWrap(True)
+        hint.setProperty("role", "muted")
+        lay.addWidget(hint)
+        self._refresh_button_state()
+
+    def _refresh_button_state(self):
+        db = get_db()
+        with db.session() as s:
+            row = ats.get_day(s, current_session.employee_id, date.today())
+        if row is None or not row.is_time_in_locked:
+            self.status_label.setText("Not checked in yet today.")
+            self.checkin_btn.setEnabled(True)
+            self.checkout_btn.setEnabled(False)
+        elif not row.is_time_out_locked:
+            self.status_label.setText(f"Checked in at {format_time(row.time_in)} \u2014 don't forget to check out later.")
+            self.checkin_btn.setEnabled(False)
+            self.checkout_btn.setEnabled(True)
+        else:
+            self.status_label.setText(
+                f"Done for today: in at {format_time(row.time_in)}, out at {format_time(row.time_out)}.")
+            self.checkin_btn.setEnabled(False)
+            self.checkout_btn.setEnabled(False)
+
+    def _do_checkin(self):
+        import os
+        from core.qr_service import capture_snapshot
+        from config.settings import APP_ROOT
+
+        save_dir = os.path.join(str(APP_ROOT), "attendance_photos")
+        photo_path = capture_snapshot(save_dir, current_session.username or "employee",
+                                       "in" if self.checkin_btn.isEnabled() else "out")
+        db = get_db()
+        with db.session() as s:
+            result = ats.record_self_checkin(s, current_session.employee_id, photo_path=photo_path)
+        self.status_label.setText(result.message)
+        self._refresh_button_state()
+
+
+class TodayQrSection(QWidget):
+    """Shown only for employees whose attendance QR rotates daily —
+    everyone else's badge is permanent and already in their hands (a
+    printed card, or whatever they saved from the admin), so there's
+    nothing new to show them here."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 12)
+        lay.setSpacing(8)
+        lay.addWidget(QLabel("<b>Today's Attendance QR</b>"))
+
+        self.qr_label = QLabel()
+        self.qr_label.setFixedSize(180, 180)
+        self.qr_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(self.qr_label)
+
+        note = QLabel(f"Valid only for {date.today().strftime('%A, %B %d')} \u2014 a new one appears "
+                       f"automatically tomorrow. Scan this at the Attendance Kiosk the same way as always.")
+        note.setWordWrap(True)
+        note.setProperty("role", "muted")
+        lay.addWidget(note)
+        self._render()
+
+    def _render(self):
+        from core.qr_service import daily_code, generate_qr_png_bytes, qr_available
+        if not qr_available():
+            self.qr_label.setText("QR generation unavailable\n(qrcode package missing)")
+            return
+        db = get_db()
+        with db.session() as s:
+            from database.models import Employee
+            emp = s.get(Employee, current_session.employee_id)
+            code = daily_code(emp)
+        png_bytes = generate_qr_png_bytes(code, box_size=6, border=2)
+        pix = QPixmap()
+        pix.loadFromData(png_bytes, "PNG")
+        self.qr_label.setPixmap(pix.scaled(170, 170, Qt.AspectRatioMode.KeepAspectRatio))
+
+
 class AttendancePage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         lay = QVBoxLayout(self)
         lay.setSpacing(16)
         lay.addWidget(SectionHeader("My Attendance", "Your daily time-in/time-out record"))
+
+        db = get_db()
+        with db.session() as s:
+            from database.models import Department, Employee
+            emp = s.get(Employee, current_session.employee_id)
+            dept = s.get(Department, emp.department_id) if emp else None
+            resolved_work_mode = ss.resolve_work_mode(emp, dept) if emp else "onsite"
+            resolved_qr_rotation = ss.resolve_qr_rotation(emp, dept) if emp else False
+
+        if resolved_work_mode in ("remote", "hybrid"):
+            lay.addWidget(SelfCheckInSection())
+        if resolved_qr_rotation:
+            lay.addWidget(TodayQrSection())
 
         filter_row = QHBoxLayout()
         filter_row.addWidget(QLabel("Month:"))

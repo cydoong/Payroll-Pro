@@ -33,6 +33,14 @@ class DepartmentFormDialog(BaseFormDialog):
         self.schedule = ScheduleOverrideWidget(inherited_hint="the system default (8:00 AM \u2013 5:00 PM, Mon-Fri)")
         self.add_full_row(self.schedule)
 
+        self.work_mode_default = QComboBox()
+        for value, label in [("onsite", "Onsite"), ("remote", "Remote"), ("hybrid", "Hybrid")]:
+            self.work_mode_default.addItem(label, value)
+        self.add_row("Work Mode (default for this dept)", self.work_mode_default)
+
+        self.qr_rotation_default = QCheckBox("Attendance QR changes daily for this department (instead of staying permanent)")
+        self.add_full_row(self.qr_rotation_default)
+
         self.head = None
         self.active_check = None
         if editing:
@@ -48,6 +56,10 @@ class DepartmentFormDialog(BaseFormDialog):
             self.description.setPlainText(editing.description or "")
             self.schedule.set_values(getattr(editing, "shift_start", None), getattr(editing, "shift_end", None),
                                       getattr(editing, "work_days", None))
+            wm_idx = self.work_mode_default.findData(getattr(editing, "work_mode_default", "onsite"))
+            if wm_idx >= 0:
+                self.work_mode_default.setCurrentIndex(wm_idx)
+            self.qr_rotation_default.setChecked(bool(getattr(editing, "qr_rotation_default", False)))
 
 
 class DepartmentsPage(QWidget):
@@ -98,7 +110,8 @@ class DepartmentsPage(QWidget):
         db = get_db()
         with db.session() as s:
             result = rs.add_department(s, dlg.name.text().strip(), dlg.description.toPlainText().strip(),
-                                        current_session.user_id, shift_start, shift_end, work_days)
+                                        current_session.user_id, shift_start, shift_end, work_days,
+                                        dlg.work_mode_default.currentData(), dlg.qr_rotation_default.isChecked())
         if not result.success:
             dlg.show_error(result.error)
             return
@@ -125,6 +138,7 @@ class DepartmentsPage(QWidget):
                 s, dept_id, dlg.name.text().strip(), dlg.description.toPlainText().strip(),
                 dlg.active_check.isChecked(), dlg.head.currentData(), current_session.user_id,
                 shift_start, shift_end, work_days,
+                dlg.work_mode_default.currentData(), dlg.qr_rotation_default.isChecked(),
             )
         if not result.success:
             dlg.show_error(result.error)

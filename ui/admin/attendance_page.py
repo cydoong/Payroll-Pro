@@ -118,6 +118,13 @@ class DailyLogTab(QWidget):
             self.type_filter_combo.addItem(t.replace("_", " ").title(), t)
         self.type_filter_combo.currentIndexChanged.connect(self._on_filter_change)
         find_row.addWidget(self.type_filter_combo)
+
+        self.work_mode_filter_combo = QComboBox()
+        self.work_mode_filter_combo.addItem("All Work Modes", "")
+        for wm, label in [("onsite", "Onsite"), ("remote", "Remote"), ("hybrid", "Hybrid")]:
+            self.work_mode_filter_combo.addItem(label, wm)
+        self.work_mode_filter_combo.currentIndexChanged.connect(self._on_filter_change)
+        find_row.addWidget(self.work_mode_filter_combo)
         lay.addLayout(find_row)
 
         header_row = QHBoxLayout()
@@ -210,6 +217,7 @@ class DailyLogTab(QWidget):
                 position_id=self.position_filter_combo.currentData() or 0,
                 employment_status=self.status_filter_combo.currentData() or "",
                 employment_type=self.type_filter_combo.currentData() or "",
+                work_mode=self.work_mode_filter_combo.currentData() or "",
             )
             day_map = ats.list_day_all_employees(s, self.selected_date)
             holiday = ats.get_holiday_for_date(s, self.selected_date)
@@ -423,6 +431,13 @@ class ReportsTab(QWidget):
             self.type_filter_combo.addItem(t.replace("_", " ").title(), t)
         self.type_filter_combo.currentIndexChanged.connect(self._on_filter_change)
         find_row.addWidget(self.type_filter_combo)
+
+        self.work_mode_filter_combo = QComboBox()
+        self.work_mode_filter_combo.addItem("All Work Modes", "")
+        for wm, label in [("onsite", "Onsite"), ("remote", "Remote"), ("hybrid", "Hybrid")]:
+            self.work_mode_filter_combo.addItem(label, wm)
+        self.work_mode_filter_combo.currentIndexChanged.connect(self._on_filter_change)
+        find_row.addWidget(self.work_mode_filter_combo)
         lay.addLayout(find_row)
 
         filter_row = QHBoxLayout()
@@ -509,6 +524,7 @@ class ReportsTab(QWidget):
                 position_id=self.position_filter_combo.currentData() or 0,
                 employment_status=self.status_filter_combo.currentData() or "",
                 employment_type=self.type_filter_combo.currentData() or "",
+                work_mode=self.work_mode_filter_combo.currentData() or "",
             )
         self.employee_combo.blockSignals(True)
         self.employee_combo.clear()

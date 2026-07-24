@@ -41,7 +41,8 @@ class ServiceResult:
 
 def add_department(session: Session, name: str, description: str, admin_id: Optional[int],
                     shift_start: Optional[str] = None, shift_end: Optional[str] = None,
-                    work_days: Optional[str] = None) -> ServiceResult:
+                    work_days: Optional[str] = None, work_mode_default: str = "onsite",
+                    qr_rotation_default: bool = False) -> ServiceResult:
     name = (name or "").strip()
     if not name:
         return ServiceResult(False, "Department name is required.")
@@ -51,7 +52,8 @@ def add_department(session: Session, name: str, description: str, admin_id: Opti
     if exists:
         return ServiceResult(False, f'A department named "{name}" already exists.')
     dept = Department(department_name=name, description=description or None, head_name="", is_active=True,
-                       shift_start=shift_start or None, shift_end=shift_end or None, work_days=work_days or None)
+                       shift_start=shift_start or None, shift_end=shift_end or None, work_days=work_days or None,
+                       work_mode_default=work_mode_default or "onsite", qr_rotation_default=qr_rotation_default)
     session.add(dept)
     session.flush()
     log_action(session, admin_id, "ADD_DEPARTMENT", "departments", dept.department_id, None, name)
@@ -61,7 +63,8 @@ def add_department(session: Session, name: str, description: str, admin_id: Opti
 def edit_department(session: Session, department_id: int, name: str, description: str, is_active: bool,
                      head_employee_id: Optional[int], admin_id: Optional[int],
                      shift_start: Optional[str] = None, shift_end: Optional[str] = None,
-                     work_days: Optional[str] = None) -> ServiceResult:
+                     work_days: Optional[str] = None, work_mode_default: str = "onsite",
+                     qr_rotation_default: bool = False) -> ServiceResult:
     dept = session.get(Department, department_id)
     if not dept:
         return ServiceResult(False, "Department not found.")
@@ -86,6 +89,8 @@ def edit_department(session: Session, department_id: int, name: str, description
     dept.shift_start = shift_start or None
     dept.shift_end = shift_end or None
     dept.work_days = work_days or None
+    dept.work_mode_default = work_mode_default or "onsite"
+    dept.qr_rotation_default = qr_rotation_default
     session.flush()
     log_action(session, admin_id, "EDIT_DEPARTMENT", "departments", department_id, None, name)
     return ServiceResult(True)
@@ -131,6 +136,8 @@ class DepartmentRow:
     shift_start: Optional[str] = None
     shift_end: Optional[str] = None
     work_days: Optional[str] = None
+    work_mode_default: str = "onsite"
+    qr_rotation_default: bool = False
 
 
 def list_departments(session: Session) -> list[DepartmentRow]:
@@ -147,7 +154,8 @@ def list_departments(session: Session) -> list[DepartmentRow]:
         ).scalar_one()
         rows.append(DepartmentRow(d.department_id, d.department_name, d.description, d.head_name,
                                    d.is_active, emp_count, pos_count,
-                                   d.shift_start, d.shift_end, d.work_days))
+                                   d.shift_start, d.shift_end, d.work_days,
+                                   d.work_mode_default, d.qr_rotation_default))
     return rows
 
 

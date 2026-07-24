@@ -64,6 +64,12 @@ class Department(Base):
     shift_start: Mapped[str | None] = mapped_column(String(5), nullable=True)
     shift_end: Mapped[str | None] = mapped_column(String(5), nullable=True)
     work_days: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # Department-wide defaults for where people on it work, and whether
+    # their attendance QR rotates daily instead of staying permanent.
+    # Both are overridable per-employee — see Employee.work_mode and
+    # Employee.qr_rotation below.
+    work_mode_default: Mapped[str] = mapped_column(String(10), nullable=False, default="onsite")
+    qr_rotation_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.now)
 
     positions = relationship("Position", back_populates="department", cascade="all, delete-orphan")
@@ -248,6 +254,19 @@ class Employee(Base):
     # employee's whole tenure; regenerating invalidates any old printed
     # badge. See core.attendance_service.record_scan().
     qr_token: Mapped[str | None] = mapped_column(String(40), nullable=True, unique=True)
+    # NULL = inherit the Department's default; "onsite"/"remote"/"hybrid"
+    # = this employee's own explicit setting. A genuinely separate axis
+    # from employment_type (that's about contract status, this is about
+    # *where* they work) — see core.attendance_service for how "remote"
+    # unlocks the self-service Check In/Out flow on their own portal
+    # instead of the physical Attendance Kiosk.
+    work_mode: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    # NULL = inherit the Department's default; True/False = explicit
+    # per-employee override. When on, this employee's attendance QR
+    # changes every day instead of staying permanent — see
+    # core.qr_service.daily_code() for how that's derived from
+    # qr_token without needing a nightly job to pre-generate anything.
+    qr_rotation: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.now)
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.now, onupdate=dt.datetime.now)
 
@@ -468,6 +487,12 @@ class DailyAttendance(Base):
     # True if the admin picked a work_date that didn't match "today" when the
     # record was made and chose to proceed anyway after the warning prompt.
     backdated_flag: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Set only for self-service remote check-ins that captured a webcam
+    # snapshot (see core.attendance_service.record_self_checkin) — a
+    # human-review audit trail, never used for automatic face-matching.
+    # Always NULL for kiosk scans and admin-tapped entries.
+    time_in_photo: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    time_out_photo: Mapped[str | None] = mapped_column(String(255), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     recorded_by: Mapped[int | None] = mapped_column(ForeignKey("users.user_id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.now)
