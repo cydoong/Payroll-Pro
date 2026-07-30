@@ -39,6 +39,31 @@ class Card(QFrame):
         self.setProperty("card", "true")
 
 
+def _clear_layout_recursive(layout) -> None:
+    """The bug this fixes: Qt layouts don't own widget deletion — only
+    the parent WIDGET does. Removing a *nested* layout (kpi_row,
+    charts_row, bottom_row below) from its parent layout via takeAt()
+    detaches the wrapper, but every StatCard/chart/table living inside
+    that nested layout stays alive as an orphaned child of this page,
+    still sitting in the widget tree at its last position. Do that
+    across enough visits to the Dashboard and those orphans visually
+    stack up as exactly the "duplicate in the background" ghosting —
+    and the page's effective size grows with every accumulated batch,
+    which is why scrolling appears on a page that never used to need
+    it. Walking the tree recursively and deleting every actual widget,
+    not just the ones sitting directly in the top-level layout, is
+    the fix."""
+    while layout.count():
+        item = layout.takeAt(0)
+        widget = item.widget()
+        if widget is not None:
+            widget.deleteLater()
+            continue
+        nested = item.layout()
+        if nested is not None:
+            _clear_layout_recursive(nested)
+
+
 class DashboardPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -47,10 +72,7 @@ class DashboardPage(QWidget):
         self.refresh()
 
     def refresh(self):
-        while self.lay.count():
-            item = self.lay.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        _clear_layout_recursive(self.lay)
 
         db = get_db()
         with db.session() as s:
